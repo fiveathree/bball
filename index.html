@@ -500,12 +500,25 @@ const C_LEFT = '#4fc3f7', C_RIGHT = '#ff8a3d', C_MID = '#ffffff', C_BALL = '#ffd
 const POSE_GROUPS = [[C_LEFT, c => c.every(j => j % 2 === 1)], [C_RIGHT, c => c.every(j => j % 2 === 0)], [C_MID, () => true]]
   .map(([color, test], g, all) => [color, POSE_CONN.filter(c => test(c) && !all.slice(0, g).some(([, t]) => t(c)))]);
 
+// 外部程式的校驗碼：內容與這裡不符（例如被人改過）就不執行。升級版本時要一併更新
+const PINNED = {
+  'vision_bundle.mjs': 'sha384-v3GXk0Hasw+L0V/A+IZbJSuL8ib7zdTjbdUDM8EkikjcUne7z2LSPh8RNuxiZUU2',
+  'vision_wasm_internal.js': 'sha384-AxTT+hPi9/ZiYqitbja7xNyl8LN7KBSTc9afxsuudp+Y1pgxtTPJZxS8Yt9eKEXh',
+  'vision_wasm_nosimd_internal.js': 'sha384-NykoEYTHNehWN2v3vAt7gJoDJFpji3mxBc+55JVhydnkPySpe4OAJtihbiEj6JJw',
+  'tf.min.js': 'sha384-vE8hbVJ4lezako5rlvE7bY0BVzWlFhZncPlckrqNwcUQpVtgbENTgZ8TBbnPjZre',
+  'tf-backend-wasm.min.js': 'sha384-8zJmraBl5B7v26aoZux6x4HhlWKyW2wD1RVC4LUkQxHS99ATPEvmsTL6D44t0Acv',
+};
+const pin = url => PINNED[url.split('/').pop()];
+// import() 不能直接加校驗碼，所以先核對下載內容，再由 blob 網址執行
+const pinned = async url => URL.createObjectURL(new Blob([await (await fetch(url, { integrity: pin(url) })).text()], { type: 'text/javascript' }));
+
 let mp = null, mpClock = 0;   // detectForVideo 的時間戳必須一直遞增，跨影片也一樣
 async function loadModels(status) {
   if (mp) return mp;
   status('下載分析程式…');
-  const vision = await import(`${MP_URL}/vision_bundle.mjs`);
+  const vision = await import(await pinned(`${MP_URL}/vision_bundle.mjs`));
   const files = await vision.FilesetResolver.forVisionTasks(`${MP_URL}/wasm`);
+  files.wasmLoaderPath = await pinned(files.wasmLoaderPath);
   // 優先用 GPU，不支援時改用 CPU
   const create = async (Task, opts, runningMode = 'VIDEO') => {
     for (const delegate of ['GPU', 'CPU']) {
@@ -590,7 +603,7 @@ let movenet = null;
 async function loadMoveNet(status) {
   if (movenet) return movenet;
   status('下載雙人身體模型（約 6 MB）…');
-  const script = src => new Promise((res, rej) => document.head.append(Object.assign(document.createElement('script'), { src, onload: res, onerror: () => rej(new Error('無法載入雙人身體模型')) })));
+  const script = src => new Promise((res, rej) => document.head.append(Object.assign(document.createElement('script'), { src, integrity: pin(src), crossOrigin: 'anonymous', onload: res, onerror: () => rej(new Error('無法載入雙人身體模型')) })));
   if (!window.tf) await script(TFJS_URL);
   // 優先用 GPU（WebGL），不行就用 WebAssembly，最後才用純 CPU
   if (!await tf.setBackend('webgl').catch(() => false)) {
