@@ -500,17 +500,38 @@ const C_LEFT = '#4fc3f7', C_RIGHT = '#ff8a3d', C_MID = '#ffffff', C_BALL = '#ffd
 const POSE_GROUPS = [[C_LEFT, c => c.every(j => j % 2 === 1)], [C_RIGHT, c => c.every(j => j % 2 === 0)], [C_MID, () => true]]
   .map(([color, test], g, all) => [color, POSE_CONN.filter(c => test(c) && !all.slice(0, g).some(([, t]) => t(c)))]);
 
-// 外部程式的校驗碼：內容與這裡不符（例如被人改過）就不執行。升級版本時要一併更新
+// 外部程式和 AI 模型的校驗碼：內容與這裡不符（例如被人改過）就不執行。升級版本時要一併更新
 const PINNED = {
   'vision_bundle.mjs': 'sha384-v3GXk0Hasw+L0V/A+IZbJSuL8ib7zdTjbdUDM8EkikjcUne7z2LSPh8RNuxiZUU2',
   'vision_wasm_internal.js': 'sha384-AxTT+hPi9/ZiYqitbja7xNyl8LN7KBSTc9afxsuudp+Y1pgxtTPJZxS8Yt9eKEXh',
   'vision_wasm_nosimd_internal.js': 'sha384-NykoEYTHNehWN2v3vAt7gJoDJFpji3mxBc+55JVhydnkPySpe4OAJtihbiEj6JJw',
   'tf.min.js': 'sha384-vE8hbVJ4lezako5rlvE7bY0BVzWlFhZncPlckrqNwcUQpVtgbENTgZ8TBbnPjZre',
   'tf-backend-wasm.min.js': 'sha384-8zJmraBl5B7v26aoZux6x4HhlWKyW2wD1RVC4LUkQxHS99ATPEvmsTL6D44t0Acv',
+  'vision_wasm_internal.wasm': 'sha384-CtvQDJywnJkYamAynpcQ+DFmgHV9S1/OUXA1STV6Q9HxnC/Onn/hF7IHYrV7WD4c',
+  'vision_wasm_nosimd_internal.wasm': 'sha384-KHFfdNR9aKovGLUqqZh7tFX6epDgvfOnEpqXJxm1jIpEcuvdEif5ackml/BChefX',
+  'holistic_landmarker.task': 'sha384-6Y2fQ5yP5QtlvJIasfv0fHEyoMqRYYpLtEpsyeXjYDOuFCEXfKIZPZSXq8TLXmsg',
+  'efficientdet_lite2.tflite': 'sha384-v+MyITdZNbCm39ZzXThqwbOa90EY68LRQ724JY2S5buCoRipoODg3lGOoaV2Ma6L',
+  'tfjs-backend-wasm.wasm': 'sha384-ZwWxXkngOvkV9/jOFE8ZwnuJTftuqBs9dPATM9/5t0SK6UNhYkhiCmKe98UmiVMj',
+  'tfjs-backend-wasm-simd.wasm': 'sha384-K3GxiUF8sNsf8m8ZYuEKWXFARCxCn0erZqbTdbYOpxeDRf0k+CWFF5gZ3xbW4cez',
+  'tfjs-backend-wasm-threaded-simd.wasm': 'sha384-EuJw7PP3AQ4wqZVHrEgsG4/kh0NOitIk4QYoE+NEXyq03nKu/1qfVy0MSCwvvzMK',
+  // MoveNet
+  'model.json': 'sha384-9ImNiH/DTtYNz/AS0i4xPQcEUu4cjc6+rJ8EFURtlEYTK1KFlQ4YuhiaquP0d8Lb',
+  'group1-shard1of3.bin': 'sha384-4/zcdEUCJsXsx8xZKwYgHOwlgu/ICdEQ3l44OtLfmpsQhonO5Zi/6rkyuyIBqMlj',
+  'group1-shard2of3.bin': 'sha384-79lFVuq1BBw03/26SQ5ZhlkR3+7KwrUDpZUlLYcKprp79B+anDydwGbg+sz+ep94',
+  'group1-shard3of3.bin': 'sha384-2ASeuMBJXYga0gQMWUX/2+wqvwcnCBK71Qw45euIXrPZM59sdbxM/Gc5e9re8Ehu',
 };
-const pin = url => PINNED[url.split('/').pop()];
-// import() 不能直接加校驗碼，所以先核對下載內容，再由 blob 網址執行
-const pinned = async url => URL.createObjectURL(new Blob([await (await fetch(url, { integrity: pin(url) })).text()], { type: 'text/javascript' }));
+const pin = url => {
+  const name = url.split('?')[0].split('/').pop();
+  if (!PINNED[name]) throw new Error('未登記校驗碼：' + name);   // 沒有校驗碼就不載入，避免漏加
+  return PINNED[name];
+};
+const pinnedFetch = (url, opts) => fetch(url, { ...opts, integrity: pin(url) });
+// import() 和 MediaPipe 不能直接加校驗碼，所以先核對下載內容，再交出 blob 網址
+const pinned = async url => {
+  const res = await pinnedFetch(url);
+  if (!res.ok) throw new Error(`下載失敗（${res.status}）`);
+  return URL.createObjectURL(new Blob([await res.arrayBuffer()], { type: url.endsWith('.wasm') ? 'application/wasm' : 'text/javascript' }));
+};
 
 let mp = null, mpClock = 0;   // detectForVideo 的時間戳必須一直遞增，跨影片也一樣
 async function loadModels(status) {
@@ -518,7 +539,7 @@ async function loadModels(status) {
   status('下載分析程式…');
   const vision = await import(await pinned(`${MP_URL}/vision_bundle.mjs`));
   const files = await vision.FilesetResolver.forVisionTasks(`${MP_URL}/wasm`);
-  files.wasmLoaderPath = await pinned(files.wasmLoaderPath);
+  [files.wasmLoaderPath, files.wasmBinaryPath] = await Promise.all([pinned(files.wasmLoaderPath), pinned(files.wasmBinaryPath)]);
   // 優先用 GPU，不支援時改用 CPU
   const create = async (Task, opts, runningMode = 'VIDEO') => {
     for (const delegate of ['GPU', 'CPU']) {
@@ -527,13 +548,14 @@ async function loadModels(status) {
     }
   };
   status('下載身體、手部及臉部模型（約 14 MB）…');
-  const holistic = await create(vision.HolisticLandmarker, { baseOptions: { modelAssetPath: HOLISTIC_MODEL }, minHandLandmarksConfidence: 0.3 });
+  const holistic = await create(vision.HolisticLandmarker, { baseOptions: { modelAssetPath: await pinned(HOLISTIC_MODEL) }, minHandLandmarksConfidence: 0.3 });
   status('下載籃球偵測模型（約 12 MB）…');
+  const ballModel = await pinned(BALL_MODEL);
   const ball = await create(vision.ObjectDetector, {
-    baseOptions: { modelAssetPath: BALL_MODEL }, categoryAllowlist: ['sports ball'], scoreThreshold: 0.2, maxResults: 3
+    baseOptions: { modelAssetPath: ballModel }, categoryAllowlist: ['sports ball'], scoreThreshold: 0.2, maxResults: 3
   });
   // 數人數用（單張畫面模式，不用時間戳）
-  const people = await create(vision.ObjectDetector, { baseOptions: { modelAssetPath: BALL_MODEL }, categoryAllowlist: ['person'], scoreThreshold: 0.5, maxResults: 4 }, 'IMAGE');
+  const people = await create(vision.ObjectDetector, { baseOptions: { modelAssetPath: ballModel }, categoryAllowlist: ['person'], scoreThreshold: 0.5, maxResults: 4 }, 'IMAGE');
   return (mp = { holistic, ball, people });
 }
 
@@ -607,11 +629,15 @@ async function loadMoveNet(status) {
   if (!window.tf) await script(TFJS_URL);
   // 優先用 GPU（WebGL），不行就用 WebAssembly，最後才用純 CPU
   if (!await tf.setBackend('webgl').catch(() => false)) {
-    try { await script(TFJS_WASM + 'tf-backend-wasm.min.js'); tf.wasm.setWasmPaths(TFJS_WASM); if (!await tf.setBackend('wasm')) throw 0; }
-    catch (err) { await tf.setBackend('cpu'); }
+    try {
+      await script(TFJS_WASM + 'tf-backend-wasm.min.js');
+      const wasm = ['tfjs-backend-wasm.wasm', 'tfjs-backend-wasm-simd.wasm', 'tfjs-backend-wasm-threaded-simd.wasm'];
+      tf.wasm.setWasmPaths(Object.fromEntries(await Promise.all(wasm.map(async f => [f, await pinned(TFJS_WASM + f)]))));
+      if (!await tf.setBackend('wasm')) throw 0;
+    } catch (err) { await tf.setBackend('cpu'); }
   }
   await tf.ready();
-  return (movenet = await tf.loadGraphModel(MOVENET_URL, { fromTFHub: true }));
+  return (movenet = await tf.loadGraphModel(MOVENET_URL, { fromTFHub: true, fetchFunc: pinnedFetch }));
 }
 // 一格畫面中的所有人，轉成 MediaPipe 格式：pose（33×4，畫面比例＋可見度）、world（33×3，畫面像素 ÷ 1000，z = 0）
 function moveNetPeople(model, v) {
